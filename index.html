@@ -1896,8 +1896,10 @@
       getTasksForDate(targetDate, includeCompletedToday = true) {
         const meetingRecord = state.dailyMeetings.find(m => m.date === targetDate);
         const carriedIds = new Set(meetingRecord?.taskIds || []);
+        const excludedIds = new Set(meetingRecord?.excludedTaskIds || []);
 
         return state.tasks.filter(task => {
+          if (excludedIds.has(task.id)) return false;
           const isExplicitlyInMeeting = carriedIds.has(task.id);
           const isDateMatched =
             task.scheduledDate === targetDate ||
@@ -2341,7 +2343,8 @@
         existingMeeting.editedText &&
         existingMeeting.editedText !== existingMeeting.generatedText;
 
-      if (preserveManual && previewEl.dataset.manualEdited === 'true') {
+      if (preserveManual && previewEl.dataset.manualEdited === 'true' &&
+          previewEl.dataset.loadedDate === targetDate) {
         return;
       }
 
@@ -2369,7 +2372,9 @@
       const targetDate = state.currentDate;
       const prevDate = Utils.addDaysSlash(targetDate, -1);
 
+      const excludedIds = new Set(state.dailyMeetings.find(m => m.date === targetDate)?.excludedTaskIds || []);
       const uncompletedTasks = state.tasks.filter(t => {
+        if (excludedIds.has(t.id)) return false;
         if (t.status === '完了') return false;
         const compareDate = t.scheduledDate || t.performedDate || t.createdDate;
         return !compareDate || compareDate <= prevDate;
@@ -2397,6 +2402,7 @@
       const updatedMeeting = {
         date: targetDate,
         taskIds: Array.from(currentTaskIds),
+        excludedTaskIds: Array.from(excludedIds),
         generatedText: todayMeeting?.generatedText || '',
         editedText: todayMeeting?.editedText || '',
         createdAt: todayMeeting?.createdAt || nowTs,
@@ -3171,6 +3177,7 @@
           await db.put('dailyMeetings', {
             date: targetDate,
             taskIds,
+            excludedTaskIds: existing?.excludedTaskIds || [],
             generatedText,
             editedText,
             createdAt: existing?.createdAt || nowTs,
@@ -3588,17 +3595,17 @@
           if (!confirm(`タスク「${task.title}」を当日（${state.currentDate}）の表示対象から除外しますか？\n（タスク履歴自体は削除されません）`)) return;
 
           const nowTs = Utils.getLocalTimestamp();
-          if (task.scheduledDate === state.currentDate) task.scheduledDate = '';
-          if (task.performedDate === state.currentDate) task.performedDate = '';
-          task.updatedAt = nowTs;
-          await db.put('tasks', task);
-
           const todayMeeting = state.dailyMeetings.find(m => m.date === state.currentDate);
-          if (todayMeeting && Array.isArray(todayMeeting.taskIds)) {
-            todayMeeting.taskIds = todayMeeting.taskIds.filter(id => id !== taskId);
-            todayMeeting.updatedAt = nowTs;
-            await db.put('dailyMeetings', todayMeeting);
-          }
+          const excludedIds = new Set(todayMeeting?.excludedTaskIds || []);
+          excludedIds.add(taskId);
+          await db.put('dailyMeetings', {
+            ...todayMeeting,
+            date: state.currentDate,
+            taskIds: (todayMeeting?.taskIds || []).filter(id => id !== taskId),
+            excludedTaskIds: Array.from(excludedIds),
+            createdAt: todayMeeting?.createdAt || nowTs,
+            updatedAt: nowTs
+          });
 
           await reloadAllDataFromDB();
           renderMeetingView(true);
@@ -3688,6 +3695,7 @@
           await db.put('dailyMeetings', {
             date: state.currentDate,
             taskIds: Array.from(taskIds),
+            excludedTaskIds: (todayMeeting?.excludedTaskIds || []).filter(id => id !== taskId),
             generatedText: todayMeeting?.generatedText || '',
             editedText: todayMeeting?.editedText || '',
             createdAt: todayMeeting?.createdAt || nowTs,
@@ -3982,7 +3990,7 @@
         await reloadAllDataFromDB();
         setupNavigation();
         bindAllEvents();
-        renderMeetingView(false);
+        renderMeetingView(true);
         renderProjectsAndTasksView();
         renderWbsView();
         renderSettingsView();
